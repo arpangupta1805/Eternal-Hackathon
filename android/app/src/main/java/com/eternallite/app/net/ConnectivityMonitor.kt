@@ -32,6 +32,9 @@ class ConnectivityMonitor(
     /** The system reports validated internet and force-offline is off. The stock poll runs whenever this is true. */
     override val canTryBackend: Boolean get() = systemValidated.value && !forced.value
 
+    /** The system reports validated internet, ignoring force-offline. Used only for diagnostics uploads. */
+    val systemHasInternet: Boolean get() = systemValidated.value
+
     /** For the status strip: the system has internet but our backend is not answering. */
     val backendUnreachable: StateFlow<Boolean> =
         combine(systemValidated, backendFailed, forced) { validated, failed, force -> validated && failed && !force }

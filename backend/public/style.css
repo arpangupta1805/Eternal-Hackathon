@@ -103,10 +103,12 @@ code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.9em;
 .order.is-modified { border-left-color: var(--amber); }
 .order.is-rejected { border-left-color: var(--red); }
 
+/* Header row (ref, store, time | status, total, speed), then the hop chain on its own full-width row,
+   so the demo's 5-mark chain (A, B, C, D, Server) never wraps on a projector. */
 .order-main {
   display: grid;
-  grid-template-columns: minmax(8.5rem, 0.9fr) minmax(0, 3fr) minmax(9rem, 1fr);
-  gap: 1.25rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.9rem 1.25rem;
   align-items: center;
   width: 100%;
   padding: 1rem 1.25rem;
@@ -122,12 +124,14 @@ code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.9em;
 .order-store, .order-time { color: var(--muted); font-size: var(--step--1); }
 
 .order-outcome { text-align: right; }
+.order-main .chain { grid-column: 1 / -1; grid-row: 2; }
 .status {
   display: inline-block;
   padding: 0.15rem 0.65rem;
   border-radius: 999px;
   font-size: var(--step--1);
   font-weight: 700;
+  white-space: nowrap;
   background: var(--green-wash);
   color: var(--green);
 }

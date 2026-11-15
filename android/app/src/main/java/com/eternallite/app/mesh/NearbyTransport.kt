@@ -219,7 +219,8 @@ class NearbyTransport(
     companion object {
         private const val RETRY_MS = 3_000L
         private const val REQUEST_TIMEOUT_MS = 15_000L
-        private const val FALLBACK_DIAL_MS = 12_000L
+        /** Long enough that the smaller node's own retries (every 3 s) get through first; seen to collide at 12 s. */
+        private const val FALLBACK_DIAL_MS = 30_000L
 
         /** "EL|<node_id>|<role>", or null for anything else. */
         fun parseName(name: String): Name? {
@@ -241,8 +242,8 @@ class NearbyTransport(
                 ConnectionsStatusCodes.STATUS_CONNECTION_REJECTED -> "rejected"
                 ConnectionsStatusCodes.STATUS_ENDPOINT_IO_ERROR -> "radio I/O error, will retry"
                 ConnectionsStatusCodes.STATUS_ENDPOINT_UNKNOWN -> "peer gone"
-                ConnectionsStatusCodes.STATUS_BLUETOOTH_ERROR -> "Bluetooth error: is Bluetooth on?"
-                ConnectionsStatusCodes.STATUS_RADIO_ERROR -> "radio error: turn Bluetooth/Wi-Fi off and on"
+                // STATUS_BLUETOOTH_ERROR and STATUS_RADIO_ERROR share code 8007.
+                ConnectionsStatusCodes.STATUS_RADIO_ERROR -> "radio error (Bluetooth/Wi-Fi busy or off), will retry"
                 ConnectionsStatusCodes.STATUS_OUT_OF_ORDER_API_CALL -> "out of order call"
                 ConnectionsStatusCodes.MISSING_PERMISSION_ACCESS_COARSE_LOCATION,
                 ConnectionsStatusCodes.MISSING_PERMISSION_ACCESS_FINE_LOCATION -> "location permission missing"

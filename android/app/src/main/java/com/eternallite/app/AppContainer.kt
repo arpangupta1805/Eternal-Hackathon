@@ -166,7 +166,8 @@ class AppContainer(context: Context) {
             var sentUpTo = 0L
             while (true) {
                 delay(DEBUG_REPORT_MS)
-                if (!connectivity.isOnline.value) continue
+                // Sent whenever the phone really has internet, even with debug force-offline on.
+                if (!connectivity.systemHasInternet) continue
                 val url = settings.get(Settings.SERVER_URL) ?: continue
                 val lines = router.log.value.filter { it.at > sentUpTo }.sortedBy { it.at }
                 val stats = router.stats.value

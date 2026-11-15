@@ -223,6 +223,8 @@ Two connected nodes exchange JSON frames as Nearby `BYTES` payloads.
 - Every node advertises and discovers at the same time, with `Strategy.P2P_CLUSTER` and the `serviceId` above.
 - Endpoint name is `EL|<node_id>|<role>`, where role is `CUSTOMER`, `RIDER` or `STORE` (a display label only).
 - To avoid both sides dialling each other, **only the node with the lexicographically smaller `node_id` calls `requestConnection`**.
+  Exception: if a discovered peer with a smaller `node_id` has not connected within 30 seconds, the larger node dials too. Discovery is not always symmetric (one side can see the other without being seen), and without this fallback such a pair would never link. 30 seconds is long enough that the smaller node's own retries normally win, so both sides rarely dial at once.
+- Advertising and connection requests use connection type `NON_DISRUPTIVE`, so Nearby never takes the Wi-Fi radio away from a gateway that uses Wi-Fi for internet.
 - Connections are accepted in code automatically, unless the debug allowed-peers list is non-empty and the peer is not in it (then reject).
 
 **Frames**

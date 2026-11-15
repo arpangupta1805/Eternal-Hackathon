@@ -158,6 +158,10 @@ One ACK per order that was processed or already known. Nothing is returned for p
 ```
 STOCK packets are created (and cached) whenever a store's `stock_seq` changes, and once at startup. On each request, any cached packet whose `issued_at` is older than `STOCK_REISSUE_MS` is first re-issued: same `seq` and contents, fresh `issued_at`, new signature, new envelope `id` and `expires_at`. This keeps a valid packet available however long ago the last change was.
 
+### `POST /v1/debug/report` (diagnostics, not part of the order protocol)
+
+Phones send this every 15 seconds while the system reports internet (even with debug force-offline on), so problems on real phones can be read on the laptop. Body: `node_id`, `device_id`, `role`, `battery`, `status` (Nearby state in words), `peers`, `packets`, `stats`, `lines` (event log entries `{at, text}` not sent before), `model`, `android_sdk`. Kept in memory (last 500 lines per phone) and appended to `data/phone-logs.jsonl`. `GET /admin/api/debug` returns all phones. `npm run phone-logs` prints them (`--node <id>`, `--lines N`).
+
 ## Order processing
 
 For each `ORDER` envelope, in this exact order:

@@ -53,6 +53,8 @@ The user's own sealed envelope is kept in `orders` as well as in `packets`, so a
 - Only the node with the smaller `node_id` calls `requestConnection`. Both sides accept automatically in `onConnectionInitiated`, unless the debug allowed-peers list is non-empty and the peer's `node_id` is not in it, in which case reject.
 - On disconnect or failure, discovery keeps running, so reconnection happens by itself.
 - Required permissions depend on Android version (Bluetooth scan, advertise and connect, fine location, nearby Wi-Fi devices on newer versions, Wi-Fi state). **Take the exact list from the current official Nearby Connections documentation.** Request them at runtime on the onboarding screen and explain why.
+  Built from the official "Get started" page (checked 2026-11-15), with one correction found by testing: the page caps `ACCESS_WIFI_STATE` and `CHANGE_WIFI_STATE` at API 32, but `play-services-nearby` 19.4.0 refuses to advertise or discover on Android 15 without `ACCESS_WIFI_STATE` (status 8032). Both are install-time permissions, so the manifest declares them uncapped. Runtime requests: coarse location (API 26 to 32), fine location (29 to 32), Bluetooth advertise/connect/scan (31+), nearby Wi-Fi devices (33+), plus notifications (33+, optional). They are asked right after setup; a Home banner asks again if they were refused.
+- `MeshService` is a `connectedDevice` foreground service. `CHANGE_NETWORK_STATE` (a normal permission) is declared so the service type is allowed even before Bluetooth is granted.
 - A `BYTES` payload has a size limit of about 32 KB, which is why `MAX_PACKET_BYTES` is 16384.
 
 `NearbyTransport` is the only class that touches the Nearby API.
@@ -130,6 +132,10 @@ Node ID, role, relay on/off switch (off = no Nearby advertising, discovery or pe
 
 - HTTP client with short timeouts (5 seconds connect, 10 seconds read). A network failure marks the node as not online until the next successful call or connectivity change. The stock poll keeps running as a retry probe so that "next successful call" can happen.
 - Debug builds allow cleartext HTTP so a LAN IP can be used during development.
+
+## Diagnostics
+
+While the system reports internet, the app sends its event log, Nearby status, peers and counters to `POST /v1/debug/report` every 15 seconds (see `04-backend.md`). Offline phones keep their log (last 200 entries) and send it once they are online again. The Debug screen's "Share log" sends the same text through any app.
 
 ## UI style
 
