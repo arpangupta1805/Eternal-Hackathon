@@ -2,21 +2,33 @@
 
 Update this file at the end of every work session. Anyone (human or AI tool) resuming work reads this first.
 
-**Last updated:** 2026-11-12, M3 app code written and building. **It has never run on a phone or emulator.** See "M3: what is and is not verified".
+**Last updated:** 2026-11-15 (branch `deep`). M3, M5 and M6 passed on Android emulators; M4 passes its JVM tests. **Nothing has run on a real phone yet.**
 
-**Current focus:** test M3 on a real phone (steps below), fix what breaks, then M4 mesh routing logic.
+**Current focus:** finish the emulator round (substitution offline, relay off then self-relay), then the 4 real-phone test (see `docs/07-phone-test.md`).
 
 ## Milestones
 
-- [x] M0. Scaffold (one check outstanding: install the APK on a real phone, see Known issues)
+- [x] M0. Scaffold
 - [x] M1. Backend core
-- [x] M2. Dashboard (not yet looked at in a real browser, see Known issues)
-- [ ] M3. App without mesh (self-relay path): code complete, builds, crypto verified against the backend. Not ticked because its acceptance test needs a phone.
-- [ ] M4. Mesh routing logic (JVM tests)
-- [ ] M5. Real transport (Nearby)
-- [ ] M6. Stock through the mesh
-- [ ] M7. Demo tooling
-- [ ] M8. Rehearse and measure
+- [x] M2. Dashboard (checked in headless Chromium at 1280 px)
+- [x] M3. App without mesh (self-relay path): passed on an emulator
+- [x] M4. Mesh routing logic (JVM tests)
+- [x] M5. Real transport (Nearby): passed on two emulators over virtual Bluetooth
+- [x] M6. Stock through the mesh: passed on two emulators
+- [ ] M7. Demo tooling: built (Relay and Debug screens, allowed peers, tamper, event log, metrics, phone diagnostics). 4-phone acceptance needs real phones.
+- [ ] M8. Rehearse and measure: needs real phones
+
+## What M3 to M6 verified (2026-11-15)
+
+Test setup: Android emulator (API 35, Google Play image) in WSL2, backend on the laptop reached at `http://10.0.2.2:8080`.
+
+- **M3:** enroll (libsodium and Keystore work on the device), online order confirms, an order placed in airplane mode confirms 4 to 5 s after airplane mode is turned off, backend stopped and restarted recovers in about 13 s through the retry poll, the app killed while an order is queued confirms after relaunch.
+- **M4:** 29 JVM tests pass, stable over 4 runs. `MeshRouterTest` (10, each checked by breaking the rule it tests) and `MeshBackendSimulationTest` (4 routers on a fake network against the real backend: a 3-hop order with the trace roles on the server, stock flood, substitution giving `CONFIRMED_MODIFIED`, a tampered copy rejected exactly once while the honest copy still confirms, two gateways uploading the same order).
+- **M5:** two emulators found and connected to each other over Nearby. Phone A on force-offline, phone B as Rider with internet: A's order confirmed in 7 s with a notification, server trace `CUSTOMER -> RIDER`, 1 hop. The first connection attempts can fail with status 8012 or 8007; the retry loop recovers.
+- **M6:** a stock toggle on the dashboard reached offline phone A's menu in 6 s.
+- Backend: 40 tests pass (adds the diagnostics endpoint).
+
+Not yet verified: substitution through the mesh with A offline, relay switched off then self-relay (demo step 6), a 3- or 4-hop chain (needs more devices than the laptop can emulate), real Bluetooth and Wi-Fi radios, battery use.
 
 ## What M0 verified
 
@@ -35,28 +47,7 @@ Update this file at the end of every work session. Anyone (human or AI tool) res
 - `npm test`: 38 tests pass (31 from M1 plus 7 for the admin API and WebSocket).
 - Tests cover both acceptance criteria: an uploaded order is pushed over `WS /admin/ws` with its role-labelled trace, and an admin stock toggle changes `GET /v1/mesh/stock` (seq up, item listed) and turns the next order into `CONFIRMED_MODIFIED` with a substitution.
 - The same was run by hand against a live server with `fake-device.js`: 4 enrolled devices (Customer, Rider, Store, gateway), a 3-hop order, a stock toggle, a substituted order, a tampered packet and a rejected order. `/admin/api/state` reported the expected metrics.
-- **Not verified:** how the page looks and behaves in a browser. Headless Brave would not produce a screenshot in the build sandbox. The page is served (HTTP 200) and `app.js` passes a syntax check, but nobody has looked at it yet.
-
-## M3: what is and is not verified
-
-Verified on the dev machine:
-
-- `./gradlew assembleDebug` builds a 15 MB APK. `lintDebug`: 0 errors. The APK contains `libsodium.so` and `libjnidispatch.so` for arm64, armv7, x86 and x86_64.
-- 16 JVM unit tests pass: `OrderBuilderTest` (4), `CryptoTest` (10), `BackendIntegrationTest` (2).
-- **Kotlin and Node agree on bytes.** `BackendIntegrationTest` uses the app's real `ApiClient`, `OrderBuilder`, `OrderSealer`, `SignatureVerifier` and `AckOpener` against a running backend: enroll, catalog, a sealed order is confirmed, the ACK signature verifies and the result decrypts, a second upload returns the identical ACK, a tampered copy gets no ACK.
-
-Not verified (no phone attached, no emulator installed):
-
-- Anything that only runs on Android: the screens, Room, key storage in the Android Keystore, libsodium loading on a device, connectivity detection, and the upload trigger when airplane mode is turned off.
-
-### How to run the M3 acceptance test
-
-1. Start the backend on the laptop: `cd backend && npm run dev`. Find the laptop's LAN IP. The phone must be on the same Wi-Fi, and that Wi-Fi must have working internet (Android only counts a network as online once it is validated).
-2. Plug the phone in with USB debugging on: `cd android && ./gradlew installDebug`.
-3. Open the app. Fill the form, set "Server address" to `http://<laptop ip>:8080`, tap "Set up this phone". Expect the store list.
-4. Online order: add items, open the cart, "Place order". Expect "Confirmed" within a second or two, and the order on the dashboard.
-5. Self-relay: turn airplane mode on. The strip turns red ("Lite mode"). Place an order: "Place order via relay", then status "Waiting for a relay or signal". Turn airplane mode off. Expect it to confirm by itself within seconds.
-6. If something crashes: `adb logcat -d | grep -E "AndroidRuntime|eternallite"` and send me the output.
+- Checked in headless Chromium on 2026-11-15: detail expand, stock switches, live order animation over WebSocket, substitution. Fixed: status badge wrapping, missing favicon, the hop chain being cut off.
 
 ## How to run the backend
 
@@ -79,8 +70,8 @@ node scripts/fake-device.js order --item itm_milk_500:2 --trace <rider node_id>,
 
 ## In progress / half-done
 
-- M3 is missing two things from `05-android-app.md` that belong with later milestones: the notification when an ACK arrives (M5, with the foreground service and notification permission) and "N relays nearby" in the status strip (shows 0 until M5).
-- The Relay and Debug screens are M5 and M7. Until then the server address can only be set during onboarding; to change it, clear the app's data and set up again.
+- Emulator round 2: demo steps 3 and 4 (substitution) through the mesh, and step 6 (relay off, then self-relay).
+- A public address for the backend so a gateway phone on mobile data can reach it (planned: a temporary Cloudflare tunnel, only with the team's approval).
 
 ## Doc changes after review (approved by the user, 2026-11-12)
 
@@ -136,6 +127,18 @@ Record any choice not covered by the docs, with one line of reasoning.
 - Room uses destructive migration: a schema change in a later milestone wipes local app data, and the phone must be set up again.
 - API errors use `error` codes `invalid_request` (400), `not_found` (404), `too_large` (413), `internal` (500).
 
+### Mesh and Android, 2026-11-15
+
+- `play-services-nearby` 19.4.0, not 19.5.x: 19.5 is built with Kotlin 2.4 metadata and the project uses Kotlin 2.2.21.
+- Core library desugaring (`desugar_jdk_libs` 2.1.5) is on, which Nearby 19.x needs on minSdk 26. `fragment-ktx` 1.8.9 added because lint flags the old fragment version pulled in by the permission launcher.
+- JDK 21 runs Gradle: `lazysodium-java` 5.2.0 (desktop libsodium for JVM tests) needs it. `-Djava.net.preferIPv4Stack=true` because the Gradle download timed out over IPv6 in WSL.
+- `ACCESS_WIFI_STATE` and `CHANGE_WIFI_STATE` are declared without a `maxSdkVersion`: Nearby fails with 8032 on Android 15 without them, despite the official page. Written into `05-android-app.md`.
+- Nearby uses `ConnectionType.NON_DISRUPTIVE` so it never drops the phone's Wi-Fi network, and the larger `node_id` also dials if the smaller one has not connected within 30 s (one-sided discovery happens). Written into `03-protocol.md`.
+- Phone diagnostics: phones with internet send their event log to `POST /v1/debug/report` every 15 s; `npm run phone-logs` prints them. Written into `04-backend.md`.
+- Room schema is version 2 (adds `seen_keys`). Destructive migration, so phones on the old build must be set up again.
+- `.gitattributes` forces LF line endings; the Windows checkout had turned every file into a CRLF diff.
+- The dashboard's order row puts the hop chain on its own line so `A -> B -> C -> D -> Server` fits at 1280 px.
+
 ## Deviations from the docs
 
 Record anything built differently from the docs, and update the doc itself too.
@@ -144,7 +147,7 @@ Record anything built differently from the docs, and update the doc itself too.
 
 ## Known issues
 
-- M0 acceptance says "the empty app installs on a phone". Only the build is verified. To finish the check: enable USB debugging, plug a phone in, run `cd android && ./gradlew installDebug`.
-- **The Android app has never been run.** Treat the first install as a test, not a demo. Most likely trouble spots: libsodium or JNA failing to load on the device, and the Wi-Fi network not counting as "validated".
-- The dashboard has not been viewed in a browser yet. Run `npm run dev`, open `http://localhost:8080/`, place a few fake-device orders, and check layout, the hop-chain animation on a new order, the stock switches and price fields, and readability from a distance.
-- Android Studio is not installed on the dev machine. Builds work from the command line with `./gradlew`.
+- Not run on a real phone yet. Likely trouble: phone brands that kill background apps (keep the app open on every phone), Bluetooth or location switched off, and Wi-Fi that is not "validated".
+- The laptop can run one emulator comfortably. Two cause heavy lag (about 3.9 GB each and Windows has about 2 GB free), so mesh tests with more than two nodes need real phones.
+- Debug "Clear all data" wipes the app completely and closes it.
+- Android Studio is not installed. Builds use `./gradlew` from WSL with `source ~/.eternal-env.sh`.
