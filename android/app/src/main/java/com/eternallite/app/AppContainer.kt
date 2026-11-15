@@ -3,6 +3,14 @@ package com.eternallite.app
 import android.app.Application
 import android.content.Context
 import com.eternallite.app.crypto.AckOpener
+import com.eternallite.app.data.AckHeader
+import com.eternallite.app.data.RoomPacketStore
+import com.eternallite.app.data.StockSnapshot
+import com.eternallite.app.mesh.MeshListener
+import com.eternallite.app.mesh.MeshRouter
+import com.eternallite.app.mesh.Packet
+import com.eternallite.app.mesh.ServerVerifier
+import com.eternallite.app.net.StockPoller
 import com.eternallite.app.crypto.B64
 import com.eternallite.app.crypto.DeviceKeyStore
 import com.eternallite.app.crypto.LazySodiumOps
@@ -16,7 +24,6 @@ import com.eternallite.app.data.CatalogRepository
 import com.eternallite.app.data.OrderRepository
 import com.eternallite.app.data.Settings
 import com.eternallite.app.mesh.Protocol
-import com.eternallite.app.net.AckHandler
 import com.eternallite.app.net.ApiClient
 import com.eternallite.app.net.ConnectivityMonitor
 import com.eternallite.app.net.EnrollRequest
@@ -30,6 +37,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.security.SecureRandom
 
 class EternalLiteApp : Application() {
@@ -58,12 +66,59 @@ class AppContainer(context: Context) {
     val cart = CartRepository(db)
     val orders = OrderRepository(db, settings, keyStore, OrderSealer(sodium), clock)
     val connectivity = ConnectivityMonitor(context, settings.forceOffline, scope)
+    val packets = RoomPacketStore(db)
+    val packetList = db.packetDao().allFlow()
 
-    private val ackHandler = AckHandler(db, settings, keyStore, SignatureVerifier(sodium), AckOpener(sodium), clock)
-    val uploader = GatewayUploader(db, settings, api, connectivity, ackHandler, clock, scope)
+    /** 8 random hex characters, generated once per install, before anything else needs it. */
+    val nodeId: String = runBlocking {
+        settings.get(Settings.NODE_ID) ?: newNodeId().also { settings.set(Settings.NODE_ID, it) }
+    }
+
+    private val verifier = SignatureVerifier(sodium)
+    private val opener = AckOpener(sodium)
+
+    private val serverVerifier: ServerVerifier = object : ServerVerifier {
+        override suspend fun verifyAck(packet: Packet): AckHeader? = serverSignPk()?.let { verifier.verifyAck(packet, it) }
+        override suspend fun verifyStock(packet: Packet): StockSnapshot? = serverSignPk()?.let { verifier.verifyStock(packet, it) }
+    }
+
+    private val listener: MeshListener = object : MeshListener {
+        override suspend fun onOrderStored(packet: Packet) {
+            uploader.kick()
+        }
+        override suspend fun onAck(packet: Packet, header: AckHeader) {
+            if (orders.isOwn(header.orderId)) {
+                orders.applyAck(header, opener)
+                notifier?.invoke(header.orderId)
+            }
+        }
+        override suspend fun onStock(snapshot: StockSnapshot) {
+            catalog.applyStock(snapshot)
+        }
+        override suspend fun onOwnOrderHandedOver(orderId: String, peerNodeId: String) {
+            orders.markHandedTo(orderId, peerNodeId)
+        }
+        override suspend fun isOwnOrder(orderId: String): Boolean = orders.isOwn(orderId)
+    }
+
+    val router: MeshRouter = MeshRouter(nodeId, "CUSTOMER", packets, serverVerifier, listener, clock)
+    private val serverUrl: suspend () -> String? = { settings.get(Settings.SERVER_URL) }
+    val uploader: GatewayUploader = GatewayUploader(packets, orders, api, connectivity, router, serverUrl, scope)
+    private val poller = StockPoller(api, connectivity, router, serverUrl, scope)
+
+    /** Set by MeshService: shows a notification when one of our orders is answered. */
+    @Volatile var notifier: ((orderId: String) -> Unit)? = null
+
+    private var started = false
 
     fun start() {
+        if (started) return
+        started = true
         uploader.start()
+        poller.start()
+
+        // Keep the router's role label (sent in HELLO) in step with the settings.
+        scope.launch { settings.flow(Settings.ROLE).collect { router.role = it ?: "CUSTOMER" } }
 
         // Refresh the full catalog whenever the node becomes online.
         scope.launch {
@@ -84,28 +139,22 @@ class AppContainer(context: Context) {
         scope.launch {
             while (true) {
                 delay(Protocol.EXPIRY_SWEEP_MS)
+                runCatching { router.sweep() }
                 runCatching { orders.expirySweep() }
                 uploader.kick()
             }
         }
-
-        // Retry probe: after a backend network error the node is not online, so nothing else would call
-        // the backend again. This poll does, and its first success puts the node back online.
-        // (From M6 this same poll also carries STOCK packets.)
-        scope.launch {
-            while (true) {
-                delay(Protocol.ONLINE_RETRY_MS)
-                if (!connectivity.shouldProbe) continue
-                val url = settings.get(Settings.SERVER_URL) ?: continue
-                try {
-                    api.stock(url)
-                    connectivity.reportBackendOk()
-                } catch (e: Exception) {
-                    // still unreachable
-                }
-            }
-        }
     }
+
+    /** The single path for placing an order: seal and store, hand to the mesh, upload if online. */
+    suspend fun placeOrder(tolerancePaise: Int): String {
+        val placed = orders.placeOrder(tolerancePaise)
+        router.originate(placed.packet)
+        uploader.kick()
+        return placed.orderId
+    }
+
+    private suspend fun serverSignPk(): ByteArray? = settings.get(Settings.SERVER_SIGN_PK)?.let(B64::decode)
 
     /**
      * First-time setup. Needs internet once: generates keys and node_id, enrolls, downloads the catalog.
@@ -113,7 +162,6 @@ class AppContainer(context: Context) {
      */
     suspend fun enroll(serverUrl: String, name: String, phone: String, address: Address, role: String) {
         val url = serverUrl.trim().trimEnd('/')
-        val nodeId = settings.get(Settings.NODE_ID) ?: newNodeId().also { settings.set(Settings.NODE_ID, it) }
         val keys = keyStore.getOrCreate()
         val response = api.enroll(
             url,

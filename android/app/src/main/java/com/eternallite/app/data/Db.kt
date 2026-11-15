@@ -91,6 +91,13 @@ data class PacketEntity(
     @ColumnInfo(name = "upload_rejected") val uploadRejected: Boolean,
 )
 
+/** Keys already processed (dedupe). Purged after 2 hours. */
+@Entity(tableName = "seen_keys")
+data class SeenKeyEntity(
+    @PrimaryKey val key: String,
+    @ColumnInfo(name = "seen_at") val seenAt: Long,
+)
+
 @Entity(tableName = "settings")
 data class SettingEntity(
     @PrimaryKey val key: String,
@@ -146,6 +153,21 @@ interface CatalogDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun setMeta(meta: CatalogMetaEntity)
+
+    @Query("UPDATE stores SET open = :open, stock_seq = :seq, stock_updated_at = MAX(stock_updated_at, :issuedAt) WHERE store_id = :storeId")
+    suspend fun setStoreStock(storeId: String, open: Boolean, seq: Int, issuedAt: Long)
+
+    @Query("UPDATE items SET in_stock = CASE WHEN item_id IN (:unavailable) THEN 0 ELSE 1 END WHERE store_id = :storeId")
+    suspend fun setItemsStock(storeId: String, unavailable: List<String>)
+
+    /** Applies a full stock snapshot unless the cache already holds a newer one for that store. */
+    @Transaction
+    suspend fun applyStock(snapshot: StockSnapshot) {
+        val store = getStore(snapshot.storeId) ?: return
+        if (snapshot.seq < store.stockSeq) return
+        setStoreStock(snapshot.storeId, snapshot.open, snapshot.seq, snapshot.issuedAt)
+        setItemsStock(snapshot.storeId, snapshot.unavailableItemIds)
+    }
 
     /** Replaces the whole cached catalog in one transaction. */
     @Transaction
@@ -214,6 +236,21 @@ interface OrderDao {
 
     @Query("UPDATE orders SET upload_rejected = 1, updated_at = :now WHERE order_id = :orderId")
     suspend fun markUploadRejected(orderId: String, now: Long)
+
+    /** Records a peer the order was handed to and moves QUEUED to RELAYED. */
+    @Query(
+        """UPDATE orders SET
+             handed_to = CASE WHEN handed_to = '' THEN :peerNodeId
+                              WHEN (',' || handed_to || ',') LIKE ('%,' || :peerNodeId || ',%') THEN handed_to
+                              ELSE handed_to || ',' || :peerNodeId END,
+             state = CASE WHEN state = 'QUEUED' THEN 'RELAYED' ELSE state END,
+             updated_at = :now
+           WHERE order_id = :orderId"""
+    )
+    suspend fun markHandedTo(orderId: String, peerNodeId: String, now: Long)
+
+    @Query("SELECT COUNT(*) FROM orders WHERE order_id = :orderId")
+    suspend fun exists(orderId: String): Int
 }
 
 @Dao
@@ -238,6 +275,37 @@ interface PacketDao {
 
     @Query("SELECT COUNT(*) FROM packets")
     fun count(): Flow<Int>
+
+    @Query("SELECT * FROM packets")
+    suspend fun all(): List<PacketEntity>
+
+    @Query("SELECT * FROM packets ORDER BY received_at DESC")
+    fun allFlow(): Flow<List<PacketEntity>>
+
+    @Query("SELECT COUNT(*) FROM packets")
+    suspend fun countNow(): Int
+
+    /** The non-own packet that expires soonest: the one to evict when the store is full. */
+    @Query("SELECT `key` FROM packets WHERE is_own = 0 ORDER BY expires_at ASC LIMIT 1")
+    suspend fun evictionVictim(): String?
+
+    @Query("DELETE FROM packets")
+    suspend fun clear()
+}
+
+@Dao
+interface SeenDao {
+    @Query("SELECT COUNT(*) FROM seen_keys WHERE `key` = :key")
+    suspend fun count(key: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(entity: SeenKeyEntity)
+
+    @Query("DELETE FROM seen_keys WHERE seen_at < :olderThan")
+    suspend fun purge(olderThan: Long)
+
+    @Query("DELETE FROM seen_keys")
+    suspend fun clear()
 }
 
 @Dao
@@ -258,9 +326,9 @@ interface SettingDao {
 @Database(
     entities = [
         StoreEntity::class, ItemEntity::class, CatalogMetaEntity::class, CartItemEntity::class,
-        OrderEntity::class, PacketEntity::class, SettingEntity::class,
+        OrderEntity::class, PacketEntity::class, SeenKeyEntity::class, SettingEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -268,6 +336,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun cartDao(): CartDao
     abstract fun orderDao(): OrderDao
     abstract fun packetDao(): PacketDao
+    abstract fun seenDao(): SeenDao
     abstract fun settingDao(): SettingDao
 
     companion object {

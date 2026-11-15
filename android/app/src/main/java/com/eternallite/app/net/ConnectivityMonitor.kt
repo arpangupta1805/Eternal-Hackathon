@@ -20,24 +20,29 @@ class ConnectivityMonitor(
     context: Context,
     forceOffline: Flow<Boolean>,
     scope: CoroutineScope,
-) {
+) : OnlineState {
     private val systemValidated = MutableStateFlow(false)
     private val backendFailed = MutableStateFlow(false)
     private val forced = forceOffline.stateIn(scope, SharingStarted.Eagerly, false)
 
-    val isOnline: StateFlow<Boolean> =
+    override val isOnline: StateFlow<Boolean> =
         combine(systemValidated, backendFailed, forced) { validated, failed, force -> validated && !failed && !force }
             .stateIn(scope, SharingStarted.Eagerly, false)
 
-    /** True when a retry probe makes sense: the system has internet and force-offline is off, but the backend failed. */
-    val shouldProbe: Boolean get() = systemValidated.value && !forced.value && backendFailed.value
+    /** The system reports validated internet and force-offline is off. The stock poll runs whenever this is true. */
+    override val canTryBackend: Boolean get() = systemValidated.value && !forced.value
+
+    /** For the status strip: the system has internet but our backend is not answering. */
+    val backendUnreachable: StateFlow<Boolean> =
+        combine(systemValidated, backendFailed, forced) { validated, failed, force -> validated && failed && !force }
+            .stateIn(scope, SharingStarted.Eagerly, false)
 
     /** A backend call failed with a network error: not online until the next success or connectivity change. */
-    fun reportBackendFailure() {
+    override fun reportBackendFailure() {
         backendFailed.value = true
     }
 
-    fun reportBackendOk() {
+    override fun reportBackendOk() {
         backendFailed.value = false
     }
 

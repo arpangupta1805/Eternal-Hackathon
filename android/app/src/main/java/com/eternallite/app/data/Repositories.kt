@@ -1,11 +1,14 @@
 package com.eternallite.app.data
 
 import androidx.room.withTransaction
+import com.eternallite.app.crypto.AckOpener
 import com.eternallite.app.crypto.B64
 import com.eternallite.app.crypto.DeviceKeyStore
 import com.eternallite.app.crypto.OrderSealer
+import com.eternallite.app.mesh.Packet
 import com.eternallite.app.mesh.Protocol
 import com.eternallite.app.net.ApiClient
+import com.eternallite.app.net.OwnOrders
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.UUID
@@ -54,6 +57,12 @@ class CatalogRepository(
 
     /** When the menu was last known to be current: the catalog sync or the newest stock snapshot. */
     val menuAsOf: Flow<Long?> = dao.latestStockUpdate()
+
+    /**
+     * Applies a verified STOCK snapshot (docs/03-protocol.md, STOCK). Ignored if the cached store
+     * already has a higher stock_seq, for example from a full catalog refresh.
+     */
+    suspend fun applyStock(snapshot: StockSnapshot) = dao.applyStock(snapshot)
 
     /** Downloads the full catalog and replaces the cache. Throws NetworkException / HttpException. */
     suspend fun refresh() {
@@ -106,7 +115,7 @@ class OrderRepository(
     private val keyStore: DeviceKeyStore,
     private val sealer: OrderSealer,
     private val clock: () -> Long,
-) {
+) : OwnOrders {
     private val dao = db.orderDao()
 
     val orders: Flow<List<OrderEntity>> = dao.all()
@@ -115,9 +124,10 @@ class OrderRepository(
     /**
      * The single path for placing an order, online or offline:
      * build the body, sign, seal, wrap, store in `orders` and `packets`, empty the cart.
-     * Returns the new order_id. The caller then kicks the uploader.
+     * Returns the new order and its packet. The caller hands the packet to the mesh router
+     * (which stores it in `packets` and offers it to peers) and kicks the uploader.
      */
-    suspend fun placeOrder(tolerancePaise: Int): String {
+    suspend fun placeOrder(tolerancePaise: Int): PlacedOrder {
         val rows = db.cartDao().getRows()
         check(rows.isNotEmpty()) { "The cart is empty." }
         val store = db.catalogDao().getStore(rows.first().storeId) ?: error("This store is no longer in the menu.")
@@ -163,31 +173,33 @@ class OrderRepository(
                     uploadRejected = false,
                 )
             )
-            db.packetDao().upsert(
-                PacketEntity(
-                    key = packet.key,
-                    type = packet.type,
-                    id = packet.id,
-                    envelopeJson = envelopeJson,
-                    expiresAt = packet.expiresAt,
-                    hopsLeft = packet.hopsLeft,
-                    receivedAt = now,
-                    isOwn = true,
-                    uploadRejected = false,
-                )
-            )
             db.cartDao().clear()
         }
-        return body.orderId
+        return PlacedOrder(body.orderId, packet)
     }
 
-    /**
-     * Run every 30 seconds: drops expired packets and marks the user's own unanswered
-     * orders UNCONFIRMED once their 20 minutes are over.
-     */
+    /** Run every 30 seconds: marks the user's own unanswered orders UNCONFIRMED once their 20 minutes are over. */
     suspend fun expirySweep() {
-        val now = clock()
-        db.packetDao().deleteExpired(now)
-        dao.markExpiredUnconfirmed(now)
+        dao.markExpiredUnconfirmed(clock())
+    }
+
+    // --- OwnOrders, for the uploader ---
+
+    override suspend fun pendingEnvelopes(): List<Packet> =
+        dao.pendingUpload().mapNotNull { runCatching { Packet.fromJson(it.envelopeJson) }.getOrNull() }
+
+    override suspend fun markUploadRejected(orderId: String) = dao.markUploadRejected(orderId, clock())
+
+    suspend fun isOwn(orderId: String): Boolean = dao.exists(orderId) > 0
+
+    suspend fun markHandedTo(orderId: String, peerNodeId: String) = dao.markHandedTo(orderId, peerNodeId, clock())
+
+    /** Opens a verified ACK for one of our own orders and records the result. */
+    suspend fun applyAck(header: AckHeader, opener: AckOpener) {
+        val own = dao.get(header.orderId) ?: return
+        val result = opener.open(header, keyStore.getOrCreate()) ?: return
+        dao.setResult(own.orderId, result.status, Protocol.json.encodeToString(AckResult.serializer(), result), clock())
     }
 }
+
+data class PlacedOrder(val orderId: String, val packet: Packet)

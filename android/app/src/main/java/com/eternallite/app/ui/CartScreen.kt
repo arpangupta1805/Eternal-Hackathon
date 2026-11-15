@@ -90,8 +90,8 @@ fun CartScreen(onBack: () -> Unit, onPlaced: (String) -> Unit) {
                             error = null
                             scope.launch {
                                 try {
-                                    val orderId = container.orders.placeOrder((toleranceRupees ?: 0) * 100)
-                                    container.uploader.kick() // online: sent at once. Offline: waits in the queue.
+                                    // Online: sent at once. Offline: offered to nearby relays and queued.
+                                    val orderId = container.placeOrder((toleranceRupees ?: 0) * 100)
                                     onPlaced(orderId)
                                 } catch (e: Exception) {
                                     error = e.message ?: "Could not place the order."

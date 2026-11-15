@@ -16,6 +16,14 @@ object Protocol {
     const val ONLINE_RETRY_MS = 10_000L
     const val EXPIRY_SWEEP_MS = 30_000L
     const val DEFAULT_PRICE_TOLERANCE = 2000
+    const val ACK_VALIDITY_MS = 60 * 60 * 1000L
+    const val STOCK_VALIDITY_MS = 30 * 60 * 1000L
+
+    /** seen_keys entries older than this are purged (docs/05-android-app.md, Local storage). */
+    const val SEEN_RETENTION_MS = 2 * 60 * 60 * 1000L
+
+    /** Nearby Connections service id. */
+    const val SERVICE_ID = "com.eternallite.mesh"
 
     const val TYPE_ORDER = "ORDER"
     const val TYPE_ACK = "ACK"

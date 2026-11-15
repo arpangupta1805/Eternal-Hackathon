@@ -51,6 +51,23 @@ data class AckHeader(
     @SerialName("sealed_result") val sealedResult: String,
 )
 
+/** A signed full stock snapshot for one store (docs/03-protocol.md, "STOCK payload"). */
+@Serializable
+data class StockSnapshot(
+    @SerialName("store_id") val storeId: String,
+    val seq: Int,
+    @SerialName("issued_at") val issuedAt: Long,
+    val open: Boolean,
+    @SerialName("unavailable_item_ids") val unavailableItemIds: List<String>,
+) {
+    /** The envelope id this snapshot must travel under. */
+    val packetId: String get() = "$storeId:$seq:$issuedAt"
+
+    /** True if this snapshot is newer than (seq, issuedAt) per the protocol's ordering. */
+    fun isNewerThan(otherSeq: Int, otherIssuedAt: Long): Boolean =
+        seq > otherSeq || (seq == otherSeq && issuedAt > otherIssuedAt)
+}
+
 @Serializable
 data class FinalItem(
     @SerialName("item_id") val itemId: String,

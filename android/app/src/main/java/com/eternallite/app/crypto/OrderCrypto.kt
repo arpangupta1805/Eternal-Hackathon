@@ -3,6 +3,7 @@ package com.eternallite.app.crypto
 import com.eternallite.app.data.AckHeader
 import com.eternallite.app.data.AckResult
 import com.eternallite.app.data.OrderBody
+import com.eternallite.app.data.StockSnapshot
 import com.eternallite.app.mesh.Packet
 import com.eternallite.app.mesh.Protocol
 
@@ -51,6 +52,22 @@ class SignatureVerifier(private val sodium: Sodium) {
             return null
         }
         return if (header.orderId == packet.id) header else null
+    }
+
+    /**
+     * Verifies a STOCK packet. Returns the snapshot only if the server signature is valid
+     * and the envelope id equals "<store_id>:<seq>:<issued_at>" from the signed snapshot.
+     */
+    fun verifyStock(packet: Packet, serverSignPk: ByteArray): StockSnapshot? {
+        if (packet.type != Protocol.TYPE_STOCK) return null
+        val signed = B64.decode(packet.payload) ?: return null
+        val bytes = sodium.signOpen(signed, serverSignPk) ?: return null
+        val snapshot = try {
+            Protocol.json.decodeFromString(StockSnapshot.serializer(), bytes.toString(Charsets.UTF_8))
+        } catch (e: Exception) {
+            return null
+        }
+        return if (snapshot.packetId == packet.id) snapshot else null
     }
 }
 

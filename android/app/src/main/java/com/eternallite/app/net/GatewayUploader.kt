@@ -1,87 +1,52 @@
 package com.eternallite.app.net
 
-import com.eternallite.app.crypto.AckOpener
-import com.eternallite.app.crypto.B64
-import com.eternallite.app.crypto.DeviceKeyStore
-import com.eternallite.app.crypto.SignatureVerifier
-import com.eternallite.app.data.AckResult
-import com.eternallite.app.data.AppDatabase
-import com.eternallite.app.data.PacketEntity
-import com.eternallite.app.data.Settings
+import com.eternallite.app.mesh.MeshRouter
 import com.eternallite.app.mesh.Packet
+import com.eternallite.app.mesh.PacketStore
 import com.eternallite.app.mesh.Protocol
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/**
- * Handles an ACK packet that came back from the backend (docs/03-protocol.md, routing rule 5, ACK).
- * In M4 the mesh router takes over packets that arrive from peers; this stays the entry for upload responses.
- */
-class AckHandler(
-    private val db: AppDatabase,
-    private val settings: Settings,
-    private val keyStore: DeviceKeyStore,
-    private val verifier: SignatureVerifier,
-    private val opener: AckOpener,
-    private val clock: () -> Long,
-) {
-    /** Returns true if the ACK was genuine and has been applied. */
-    suspend fun handle(packet: Packet): Boolean {
-        val serverSignPk = settings.get(Settings.SERVER_SIGN_PK)?.let(B64::decode) ?: return false
-        val header = verifier.verifyAck(packet, serverSignPk) ?: return false // forged or damaged: no effect
-        val nodeId = settings.get(Settings.NODE_ID).orEmpty()
-        val now = clock()
+/** "Online" as defined in docs/03-protocol.md. ConnectivityMonitor on the phone, a fake in tests. */
+interface OnlineState {
+    val isOnline: StateFlow<Boolean>
 
-        // The ACK replaces the order in the packet store and stays as a tombstone.
-        db.packetDao().delete("${Protocol.TYPE_ORDER}:${packet.id}")
-        val own = db.orderDao().get(packet.id)
-        val stored = if (packet.trace.size < Protocol.MAX_TRACE) packet.copy(trace = packet.trace + nodeId) else packet
-        db.packetDao().upsert(
-            PacketEntity(
-                key = stored.key,
-                type = stored.type,
-                id = stored.id,
-                envelopeJson = stored.toJson(),
-                expiresAt = stored.expiresAt,
-                hopsLeft = stored.hopsLeft,
-                receivedAt = now,
-                isOwn = own != null,
-                uploadRejected = false,
-            )
-        )
+    /** The system has validated internet and force-offline is off (the backend may still be failing). */
+    val canTryBackend: Boolean
+    fun reportBackendOk()
+    fun reportBackendFailure()
+}
 
-        if (own != null) {
-            val result = opener.open(header, keyStore.getOrCreate()) ?: return false
-            db.orderDao().setResult(
-                orderId = own.orderId,
-                state = result.status,
-                ackResultJson = Protocol.json.encodeToString(AckResult.serializer(), result),
-                now = now,
-            )
-        }
-        return true
-    }
+/** The user's own orders as the uploader needs them. */
+interface OwnOrders {
+    /** Sealed envelopes of own orders still waiting for an ACK, including UNCONFIRMED ones. */
+    suspend fun pendingEnvelopes(): List<Packet>
+    suspend fun markUploadRejected(orderId: String)
 }
 
 /**
  * Gateway behaviour: whenever this node is online it uploads every ORDER it holds,
  * plus the user's own orders that still have no answer. The self-relay queue is this same code.
+ * Server responses go through the router, so the ACKs flood back into the mesh.
  */
 class GatewayUploader(
-    private val db: AppDatabase,
-    private val settings: Settings,
+    private val store: PacketStore,
+    private val ownOrders: OwnOrders,
     private val api: ApiClient,
-    private val connectivity: ConnectivityMonitor,
-    private val ackHandler: AckHandler,
-    private val clock: () -> Long,
+    private val online: OnlineState,
+    private val router: MeshRouter,
+    private val serverUrl: suspend () -> String?,
     private val scope: CoroutineScope,
 ) {
     private val trigger = Channel<Unit>(Channel.CONFLATED)
 
     fun start() {
         // Upload the moment the node becomes online. Do not wait for a timer.
-        scope.launch { connectivity.isOnline.collect { online -> if (online) kick() } }
+        scope.launch { online.isOnline.collect { if (it) kick() } }
         scope.launch {
             for (unused in trigger) {
                 try {
@@ -98,39 +63,73 @@ class GatewayUploader(
         trigger.trySend(Unit)
     }
 
-    private suspend fun uploadOnce() {
-        if (!connectivity.isOnline.value) return
-        val url = settings.get(Settings.SERVER_URL) ?: return
-        val nodeId = settings.get(Settings.NODE_ID) ?: return
+    /** One upload round. Public for tests. */
+    suspend fun uploadOnce() {
+        if (!online.isOnline.value) return
+        val url = serverUrl() ?: return
 
         val byId = LinkedHashMap<String, Packet>()
-        for (p in db.packetDao().uploadableOrders()) byId[p.id] = Packet.fromJson(p.envelopeJson)
+        for (s in store.all()) {
+            if (s.packet.type == Protocol.TYPE_ORDER && !s.uploadRejected) byId[s.packet.id] = s.packet
+        }
         // Own orders are kept outside the packet store too, so they can be re-sent after the packet expired.
-        for (o in db.orderDao().pendingUpload()) byId.getOrPut(o.orderId) { Packet.fromJson(o.envelopeJson) }
+        for (p in ownOrders.pendingEnvelopes()) byId.getOrPut(p.id) { p }
         if (byId.isEmpty()) return
 
-        val acks = try {
-            api.uploadPackets(url, nodeId, byId.values.toList()).also { connectivity.reportBackendOk() }
+        val response = try {
+            api.uploadPackets(url, router.nodeId, byId.values.toList()).also { online.reportBackendOk() }
         } catch (e: NetworkException) {
-            connectivity.reportBackendFailure() // the retry probe brings the node back online
+            online.reportBackendFailure() // the stock poll brings the node back online
             return
         } catch (e: HttpException) {
             return // the server answered but not with 200: nothing is marked, retried next round
         }
 
-        val answered = HashSet<String>()
-        for (ack in acks) {
-            if (ack.type != Protocol.TYPE_ACK) continue
-            answered += ack.id
-            ackHandler.handle(ack)
-        }
+        val answered = response.filter { it.type == Protocol.TYPE_ACK }.map { it.id }.toSet()
+        router.ingestFromServer(response)
+        router.noteUploaded(byId.size)
 
         // HTTP 200 with no ACK for an order means the server dropped it. Never upload that copy again.
-        val now = clock()
         for (id in byId.keys) {
             if (id in answered) continue
-            db.packetDao().markUploadRejected("${Protocol.TYPE_ORDER}:$id")
-            db.orderDao().markUploadRejected(id, now)
+            store.markUploadRejected(MeshRouter.orderKey(id))
+            ownOrders.markUploadRejected(id)
+        }
+    }
+}
+
+/**
+ * Polls GET /v1/mesh/stock every STOCK_POLL_MS whenever the system has internet and force-offline
+ * is off, even if the last backend call failed. That makes it the retry probe too: its first success
+ * marks the node online again (docs/03-protocol.md, "Retry probe").
+ */
+class StockPoller(
+    private val api: ApiClient,
+    private val online: OnlineState,
+    private val router: MeshRouter,
+    private val serverUrl: suspend () -> String?,
+    private val scope: CoroutineScope,
+) {
+    fun start() {
+        scope.launch {
+            while (isActive) {
+                pollOnce()
+                delay(Protocol.STOCK_POLL_MS)
+            }
+        }
+    }
+
+    suspend fun pollOnce() {
+        if (!online.canTryBackend) return
+        val url = serverUrl() ?: return
+        try {
+            val packets = api.stock(url)
+            online.reportBackendOk()
+            router.ingestFromServer(packets)
+        } catch (e: NetworkException) {
+            online.reportBackendFailure()
+        } catch (e: Exception) {
+            // Wrong URL or a server error: try again next round.
         }
     }
 }
