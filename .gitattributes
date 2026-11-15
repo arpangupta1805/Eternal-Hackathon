@@ -1,0 +1,8 @@
+# Keep LF in the repo and working tree so scripts (gradlew) run from bash/WSL.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.jpg binary
+*.jar binary
+*.so binary
+*.apk binary
