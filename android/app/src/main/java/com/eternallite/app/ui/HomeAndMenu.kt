@@ -36,7 +36,7 @@ import com.eternallite.app.data.ItemEntity
 import kotlinx.coroutines.launch
 
 @Composable
-fun HomeScreen(onStore: (String) -> Unit, onCart: () -> Unit, onOrders: () -> Unit) {
+fun HomeScreen(onStore: (String) -> Unit, onCart: () -> Unit, onOrders: () -> Unit, onRelay: () -> Unit) {
     val container = LocalContainer.current
     val stores by container.catalog.stores.collectAsState(initial = emptyList())
     val cart by container.cart.rows.collectAsState(initial = emptyList())
@@ -44,8 +44,7 @@ fun HomeScreen(onStore: (String) -> Unit, onCart: () -> Unit, onOrders: () -> Un
 
     Screen(
         title = "Order",
-        actionLabel = "My orders",
-        onAction = onOrders,
+        actions = listOf("Relay" to onRelay, "My orders" to onOrders),
         bottomBar = if (cartCount > 0) {
             { Button(onClick = onCart, modifier = Modifier.fillMaxWidth()) { Text("View cart ($cartCount)", style = MaterialTheme.typography.titleMedium) } }
         } else null,
@@ -58,6 +57,7 @@ fun HomeScreen(onStore: (String) -> Unit, onCart: () -> Unit, onOrders: () -> Un
             )
         } else {
             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item { PermissionBanner() }
                 items(stores, key = { it.storeId }) { store ->
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable { onStore(store.storeId) },

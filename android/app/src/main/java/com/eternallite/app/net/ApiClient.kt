@@ -76,6 +76,28 @@ data class UploadRequest(
 @Serializable
 data class PacketsResponse(val packets: List<Packet>)
 
+@Serializable
+data class DebugLine(val at: Long, val text: String)
+
+/** Diagnostics a phone sends when online, so mesh problems on real phones can be read on the laptop. */
+@Serializable
+data class DebugReport(
+    @SerialName("node_id") val nodeId: String,
+    @SerialName("device_id") val deviceId: String?,
+    val role: String,
+    val battery: Int?,
+    val status: String,
+    val peers: List<String>,
+    val packets: Int,
+    val stats: Map<String, Int>,
+    val lines: List<DebugLine>,
+    val model: String,
+    @SerialName("android_sdk") val androidSdk: Int,
+)
+
+@Serializable
+data class OkResponse(val ok: Boolean = true)
+
 /** HTTP calls to the backend (docs/04-backend.md, "Public API"). No Android classes, so it runs in JVM tests. */
 class ApiClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
@@ -99,6 +121,10 @@ class ApiClient(
 
     suspend fun stock(baseUrl: String): List<Packet> =
         get(baseUrl, "/v1/mesh/stock", PacketsResponse.serializer()).packets
+
+    suspend fun debugReport(baseUrl: String, report: DebugReport) {
+        post(baseUrl, "/v1/debug/report", DebugReport.serializer(), report, OkResponse.serializer())
+    }
 
     private suspend fun <T> get(baseUrl: String, path: String, out: KSerializer<T>): T =
         execute(Request.Builder().url(url(baseUrl, path)).get().build(), out)

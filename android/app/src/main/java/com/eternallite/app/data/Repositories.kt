@@ -23,11 +23,17 @@ class Settings(private val dao: SettingDao) {
     /** True once enrollment has finished and the first catalog is cached. */
     val enrolled: Flow<Boolean> = dao.flow(ENROLLED).map { it == "1" }
     val forceOffline: Flow<Boolean> = dao.flow(FORCE_OFFLINE).map { it == "1" }
+    val relayEnabled: Flow<Boolean> = dao.flow(RELAY_ENABLED).map { it != "0" }
+    val allowedPeers: Flow<Set<String>> = dao.flow(ALLOWED_PEERS).map { parsePeers(it) }
 
     suspend fun address(): Address? =
         get(ADDRESS_JSON)?.let { Protocol.json.decodeFromString(Address.serializer(), it) }
 
     companion object {
+        /** Allowed-peers text to a set of node_ids: commas, spaces or new lines separate them. */
+        fun parsePeers(text: String?): Set<String> =
+            text.orEmpty().split(',', ' ', '\n').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+
         const val NODE_ID = "node_id"
         const val DEVICE_ID = "device_id"
         const val ROLE = "role"
@@ -40,6 +46,12 @@ class Settings(private val dao: SettingDao) {
         const val DEVICE_KEYS = "device_keys"
         const val ENROLLED = "enrolled"
         const val FORCE_OFFLINE = "force_offline"
+        /** "0" turns the relay off (no Nearby). Absent means on. */
+        const val RELAY_ENABLED = "relay_enabled"
+        /** Debug: comma-separated node_ids. Empty means connect to anyone. */
+        const val ALLOWED_PEERS = "allowed_peers"
+        /** Debug: role label in the Nearby endpoint name. Absent means the enrolled role. */
+        const val MESH_ROLE = "mesh_role"
     }
 }
 
@@ -119,6 +131,7 @@ class OrderRepository(
     private val dao = db.orderDao()
 
     val orders: Flow<List<OrderEntity>> = dao.all()
+    suspend fun get(orderId: String): OrderEntity? = dao.get(orderId)
     fun order(orderId: String): Flow<OrderEntity?> = dao.order(orderId)
 
     /**

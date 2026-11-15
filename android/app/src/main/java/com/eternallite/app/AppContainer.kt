@@ -2,6 +2,8 @@ package com.eternallite.app
 
 import android.app.Application
 import android.content.Context
+import android.os.BatteryManager
+import android.os.Build
 import com.eternallite.app.crypto.AckOpener
 import com.eternallite.app.data.AckHeader
 import com.eternallite.app.data.RoomPacketStore
@@ -10,7 +12,10 @@ import com.eternallite.app.mesh.MeshListener
 import com.eternallite.app.mesh.MeshRouter
 import com.eternallite.app.mesh.Packet
 import com.eternallite.app.mesh.ServerVerifier
+import com.eternallite.app.net.DebugLine
+import com.eternallite.app.net.DebugReport
 import com.eternallite.app.net.StockPoller
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.eternallite.app.crypto.B64
 import com.eternallite.app.crypto.DeviceKeyStore
 import com.eternallite.app.crypto.LazySodiumOps
@@ -106,6 +111,27 @@ class AppContainer(context: Context) {
     val uploader: GatewayUploader = GatewayUploader(packets, orders, api, connectivity, router, serverUrl, scope)
     private val poller = StockPoller(api, connectivity, router, serverUrl, scope)
 
+    /** What the Nearby link is doing, in words, for the Relay screen and the notification. */
+    val transportStatus = MutableStateFlow("Relay not started")
+
+    private val appContext = context.applicationContext
+
+    /** Battery percentage when the relay last started, for the rough battery figure (docs/06, M8). */
+    @Volatile var relayStartBattery: Int? = null
+        private set
+    @Volatile var relayStartedAt: Long? = null
+        private set
+
+    fun batteryPercent(): Int? = runCatching {
+        (appContext.getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
+            .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
+    }.getOrNull()
+
+    fun relayStarted() {
+        relayStartBattery = batteryPercent()
+        relayStartedAt = clock()
+    }
+
     /** Set by MeshService: shows a notification when one of our orders is answered. */
     @Volatile var notifier: ((orderId: String) -> Unit)? = null
 
@@ -132,6 +158,32 @@ class AppContainer(context: Context) {
                         // Wrong URL or a server error: keep the cached menu.
                     }
                 }
+            }
+        }
+
+        // Diagnostics: while online, send the mesh event log to the backend (read on the laptop).
+        scope.launch {
+            var sentUpTo = 0L
+            while (true) {
+                delay(DEBUG_REPORT_MS)
+                if (!connectivity.isOnline.value) continue
+                val url = settings.get(Settings.SERVER_URL) ?: continue
+                val lines = router.log.value.filter { it.at > sentUpTo }.sortedBy { it.at }
+                val stats = router.stats.value
+                val report = DebugReport(
+                    nodeId = nodeId,
+                    deviceId = settings.get(Settings.DEVICE_ID),
+                    role = router.role,
+                    battery = batteryPercent(),
+                    status = transportStatus.value,
+                    peers = router.connectedPeers.value.map { "${it.nodeId} (${it.role})" },
+                    packets = runCatching { packets.all().size }.getOrDefault(-1),
+                    stats = mapOf("received" to stats.received, "forwarded" to stats.forwarded, "dropped" to stats.dropped, "uploaded" to stats.uploaded),
+                    lines = lines.map { DebugLine(it.at, it.text) },
+                    model = "${Build.MANUFACTURER} ${Build.MODEL}",
+                    androidSdk = Build.VERSION.SDK_INT,
+                )
+                runCatching { api.debugReport(url, report) }.onSuccess { lines.lastOrNull()?.let { sentUpTo = it.at } }
             }
         }
 
@@ -181,6 +233,10 @@ class AppContainer(context: Context) {
     }
 
     suspend fun isEnrolled(): Boolean = settings.enrolled.first()
+
+    private companion object {
+        const val DEBUG_REPORT_MS = 15_000L
+    }
 
     /** 8 random lowercase hex characters, generated once per install. */
     private fun newNodeId(): String {

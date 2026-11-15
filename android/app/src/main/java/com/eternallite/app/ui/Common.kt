@@ -96,9 +96,11 @@ fun tickingNow(intervalMs: Long): Long {
 fun StatusStrip() {
     val container = LocalContainer.current
     val online by container.connectivity.isOnline.collectAsState()
+    val serverDown by container.connectivity.backendUnreachable.collectAsState()
     val menuAsOf by container.catalog.menuAsOf.collectAsState(initial = null)
     val now = tickingNow(15_000)
-    val relays = 0 // wired to the mesh in M5
+    val peers by container.router.connectedPeers.collectAsState()
+    val relays = peers.size
 
     Column(
         Modifier
@@ -107,12 +109,21 @@ fun StatusStrip() {
             .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
         Text(
-            if (online) "Online" else "Lite mode: no internet. Orders will be relayed.",
+            when {
+                online -> "Online"
+                serverDown -> "Lite mode: server not reachable. Orders will be relayed."
+                else -> "Lite mode: no internet. Orders will be relayed."
+            },
             color = Color.White,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
         )
-        val relayText = if (online) null else if (relays == 1) "1 relay nearby" else "$relays relays nearby"
+        val relayText = when {
+            online && relays == 0 -> null
+            online -> "Relaying for ${if (relays == 1) "1 phone" else "$relays phones"}"
+            relays == 1 -> "1 relay nearby"
+            else -> "$relays relays nearby"
+        }
         val menuText = menuAsOf?.let { "Menu as of ${agoText(it, now)}" }
         val second = listOfNotNull(relayText, menuText).joinToString(". ")
         if (second.isNotEmpty()) {
@@ -128,6 +139,7 @@ fun Screen(
     onBack: (() -> Unit)? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    actions: List<Pair<String, () -> Unit>> = emptyList(),
     showStatus: Boolean = true,
     bottomBar: @Composable (() -> Unit)? = null,
     content: @Composable () -> Unit,
@@ -148,6 +160,7 @@ fun Screen(
                     modifier = Modifier.weight(1f).padding(start = if (onBack == null) 12.dp else 0.dp, top = 8.dp, bottom = 8.dp),
                 )
                 if (actionLabel != null && onAction != null) TextButton(onClick = onAction) { Text(actionLabel) }
+                for ((label, action) in actions) TextButton(onClick = action) { Text(label) }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) { content() }
             if (bottomBar != null) {

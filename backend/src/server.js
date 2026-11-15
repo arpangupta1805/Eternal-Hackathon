@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 
 import { createAdminRouter } from './admin.js';
+import { createDiagnostics } from './diagnostics.js';
 import { ROLES } from './constants.js';
 import { PUBLIC_KEY_BYTES, b64decode, b64encode, initCrypto, loadOrCreateServerKeys } from './crypto.js';
 import { getCatalog, openDb } from './db.js';
@@ -26,6 +27,7 @@ export async function createContext({ dataDir = null, now = () => Date.now() } =
   const ctx = { db, keys, now, events };
   ctx.stock = createStockService(ctx);
   ctx.orders = createOrderProcessor(ctx);
+  ctx.diagnostics = createDiagnostics({ dataDir, now });
   return ctx;
 }
 
@@ -92,6 +94,15 @@ export function createApp(ctx) {
 
   app.get('/v1/mesh/stock', (req, res) => {
     res.json({ packets: ctx.stock.latestPackets() });
+  });
+
+  // Phone diagnostics (not part of the order protocol). See src/diagnostics.js.
+  app.post('/v1/debug/report', (req, res) => {
+    if (!ctx.diagnostics.record(req.body ?? {})) return badRequest(res, 'node_id must be 8 lowercase hex characters');
+    res.json({ ok: true });
+  });
+  app.get('/admin/api/debug', (req, res) => {
+    res.json({ server_time: now(), phones: ctx.diagnostics.snapshot() });
   });
 
   app.use('/admin/api', createAdminRouter(ctx));

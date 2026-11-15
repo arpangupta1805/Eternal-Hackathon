@@ -57,7 +57,7 @@ fun OnboardingScreen() {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                "This one-time setup needs internet. After it, you can order with no signal.",
+                "This one-time setup needs internet. After it, you can order with no signal. Next, Android will ask to let this app find nearby phones: that is how orders travel without internet.",
                 style = MaterialTheme.typography.bodyLarge,
             )
             OutlinedTextField(name, { name = it }, label = { Text("Your name") }, singleLine = true, modifier = Modifier.fillMaxWidth())

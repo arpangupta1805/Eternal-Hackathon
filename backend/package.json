@@ -12,7 +12,8 @@
     "start": "node src/server.js",
     "test": "node --test",
     "reset": "node scripts/reset.js",
-    "fake-device": "node scripts/fake-device.js"
+    "fake-device": "node scripts/fake-device.js",
+    "phone-logs": "node scripts/phone-logs.js"
   },
   "dependencies": {
     "better-sqlite3": "^13.1.1",

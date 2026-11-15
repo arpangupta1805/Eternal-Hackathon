@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Checks server signatures. Implemented with SignatureVerifier and the stored server key. */
 interface ServerVerifier {
@@ -70,7 +69,9 @@ class MeshRouter(
     private val mutex = Mutex()
     private val peers = LinkedHashMap<String, Peer>()
     @Volatile private var transport: MeshTransport? = null
-    private val tamperArmed = AtomicBoolean(false)
+    private val tamperArmed = MutableStateFlow(false)
+    /** Debug: true while the one-shot tamper is armed. */
+    val tamperArmedFlow: StateFlow<Boolean> = tamperArmed.asStateFlow()
 
     private val _peers = MutableStateFlow<List<PeerInfo>>(emptyList())
     val connectedPeers: StateFlow<List<PeerInfo>> = _peers.asStateFlow()
@@ -83,9 +84,9 @@ class MeshRouter(
 
     /** Debug: flip one byte of the next relayed (not own) ORDER, in the copy sent to peers only. */
     var tamperNextRelayedOrder: Boolean
-        get() = tamperArmed.get()
+        get() = tamperArmed.value
         set(value) {
-            tamperArmed.set(value)
+            tamperArmed.value = value
             if (value) log("Tamper armed: the next relayed order will be corrupted")
         }
 
@@ -142,6 +143,8 @@ class MeshRouter(
             val now = clock()
             for (p in packets) {
                 if (p.v != Protocol.VERSION || p.type !in TYPES || p.expiresAt <= now) continue
+                // The stock poll returns the same snapshot every 10 s until something changes: skip it quietly.
+                if (p.type == Protocol.TYPE_STOCK && store.get(p.key) != null) continue
                 store.markSeen(p.key, now)
                 accept(appendTrace(p), fromServer = true, out)
             }
@@ -156,6 +159,9 @@ class MeshRouter(
         store.purgeSeen(now - Protocol.SEEN_RETENTION_MS)
         if (removed > 0) log("Expired $removed packet(s)")
     }
+
+    /** Adds a line to the event log (used by the transport, so link problems show in one place). */
+    fun note(text: String) = log(text)
 
     fun noteUploaded(count: Int) {
         if (count > 0) _stats.update { it.copy(uploaded = it.uploaded + count) }
