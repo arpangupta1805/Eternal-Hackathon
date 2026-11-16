@@ -238,14 +238,14 @@ Two connected nodes exchange JSON frames as Nearby `BYTES` payloads.
 
 1. On connect, each side sends `HELLO` with the keys of every non-expired packet it holds.
 2. After receiving the peer's `HELLO`, send a `PACKET` frame for every held packet whose key is not in the peer's `have` list, subject to the forwarding rules below.
-3. While connected, whenever a node stores a new packet, it sends it to every connected peer that is not known to have it. Track a per-peer set of known keys (from `HELLO`, from packets received from that peer, and from packets sent to it).
+3. While connected, whenever a node stores a new packet, it sends it to every connected peer that is not known to have it. Track a per-peer set of known keys (from `HELLO`, from packets received from that peer, and from packets sent to it). A received `ACK` or `STOCK` counts only if its key is in the seen set, that is, it is genuine. A node does not send `PACKET` frames to a peer until that peer's `HELLO` has arrived.
 
 ## Routing rules
 
 **On receiving a packet from a peer**
 
 1. Drop if: not valid JSON, `v` is not 1, unknown `type`, serialised size over `MAX_PACKET_BYTES`, `expires_at` is in the past, or the key is already in the seen set.
-2. Add the key to the seen set.
+2. Add the key to the seen set. For an `ORDER` do it now (a relay cannot check an order). For `ACK` and `STOCK` do it in step 5, **only after the server signature verifies**. Otherwise a forged packet would poison the seen set and the genuine packet with the same key would be dropped as a duplicate.
 3. Set `hops_left = hops_left - 1`. If the result is below 0, drop.
 4. Append own `node_id` to `trace` (if `trace` has fewer than `MAX_TRACE` entries).
 5. Handle by type:
@@ -280,7 +280,7 @@ Two connected nodes exchange JSON frames as Nearby `BYTES` payloads.
 
 **Gateway behaviour (any node, whenever it is online)**
 
-- Upload every stored `ORDER` with `POST /v1/mesh/packets`, except those marked upload-rejected (see below). Add the key of every packet in the response to the seen set, put it through the same receive handling as rule 5 (without decrementing `hops_left`), then append own `node_id` to its `trace`.
+- Upload every stored `ORDER` with `POST /v1/mesh/packets`, except those marked upload-rejected (see below). Put every packet in the response through the same receive handling as rule 5, which adds its key to the seen set once the signature verifies (without decrementing `hops_left`), then append own `node_id` to its `trace`.
 - **Upload-rejected.** If the upload returns HTTP 200 and the response has no `ACK` for an uploaded `ORDER`, the server has dropped it (tampered, malformed or unknown device). Mark that packet upload-rejected and never upload it again from this node. It stays in the store and is still forwarded under the normal rules, because another copy of the same order may be intact elsewhere. A network error or a non-200 response does not mark anything: those uploads are retried.
 - Poll `GET /v1/mesh/stock` every `STOCK_POLL_MS` and handle the returned packets the same way.
 - On becoming online, upload immediately. Do not wait for a timer.
@@ -317,6 +317,7 @@ Two connected nodes exchange JSON frames as Nearby `BYTES` payloads.
 | Same order uploaded twice | `order_id` is unique on the server. First copy wins, later copies get the stored ACK. |
 | Old order replayed | Same `order_id` returns the stored ACK. New IDs need a valid device signature. |
 | Fake ACK to make relays delete orders | Relays verify the server signature before deleting. |
+| Fake ACK or STOCK sent first to block the real one | A key enters the seen set only after its signature verifies, so the genuine packet is still accepted. |
 | Fake stock update | Nodes verify the server signature. |
 | Old stock update replayed | Anything not newer by `(seq, issued_at)` is ignored. |
 | Relay corrupts an order in transit | The server drops it with no ACK. The gateway marks it upload-rejected and stops re-uploading it. The originator still holds the intact copy and self-relays it when it gets signal. |

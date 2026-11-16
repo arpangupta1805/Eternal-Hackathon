@@ -176,6 +176,36 @@ class MeshRouterTest {
     }
 
     @Test
+    fun forgedAckOrStockSentFirstDoesNotBlockTheGenuineOne() = runBlocking {
+        val a = Node("aaaa0001", "CUSTOMER"); val b = Node("bbbb0002", "RIDER")
+        net.link(a.id, b.id)
+        val o = order(a.id)
+        a.listener.own(o.id)
+        a.router.originate(o)
+        eventually(what = "order reaches B") { b.has(o.key) }
+
+        // A forged ACK with the genuine ACK's key arrives at A first.
+        net.inject(a.id, b.id, Frame.packet(ack(o.id, signer = impostor.sk).toJson()))
+        settle()
+        assertTrue("forged ACK ignored", a.listener.acks.isEmpty() && a.has(o.key))
+
+        b.router.ingestFromServer(listOf(ack(o.id)))
+        eventually(what = "genuine ACK still accepted by A") { a.listener.acks.contains(o.id) }
+        assertFalse("A deletes the order on the genuine ACK", a.has(o.key))
+
+        // Same for STOCK: a forged snapshot with the genuine packet's id must not shadow it.
+        val t = clock.now()
+        val genuine = stock(4, t, listOf("itm_milk_500"))
+        net.inject(a.id, b.id, Frame.packet(stock(4, t, emptyList(), signer = impostor.sk).toJson()))
+        settle()
+        assertTrue("forged STOCK ignored", a.listener.stock.isEmpty())
+
+        b.router.ingestFromServer(listOf(genuine))
+        eventually(what = "genuine STOCK still accepted by A") { a.listener.stock.any { it.seq == 4 } }
+        assertEquals(listOf("itm_milk_500"), a.listener.stock.single { it.seq == 4 }.unavailableItemIds)
+    }
+
+    @Test
     fun newerStockReplacesOlder_olderIsIgnored_reissueFloods() = runBlocking {
         val (a, _, _, d) = line()
         settle()

@@ -145,7 +145,8 @@ class MeshRouter(
                 if (p.v != Protocol.VERSION || p.type !in TYPES || p.expiresAt <= now) continue
                 // The stock poll returns the same snapshot every 10 s until something changes: skip it quietly.
                 if (p.type == Protocol.TYPE_STOCK && store.get(p.key) != null) continue
-                store.markSeen(p.key, now)
+                // ACK and STOCK keys enter the seen set in accept(), once the signature has verified.
+                if (p.type == Protocol.TYPE_ORDER) store.markSeen(p.key, now)
                 accept(appendTrace(p), fromServer = true, out)
             }
         }
@@ -211,18 +212,27 @@ class MeshRouter(
         } catch (e: Exception) {
             return drop("Malformed packet from ${from.nodeId}")
         }
-        from.known += packet.key // the sender has it, whatever happens next
+        // An ORDER cannot be checked by a relay, so its sender is recorded as having it straight away.
+        // For ACK and STOCK that happens below, only once the key is known to be genuine.
+        val isOrder = packet.type == Protocol.TYPE_ORDER
+        if (isOrder) from.known += packet.key
         if (packet.v != Protocol.VERSION) return drop("Wrong version ${short(packet.key)}")
         if (packet.type !in TYPES) return drop("Unknown type ${packet.type}")
         if (packet.expiresAt <= now) return drop("Expired ${short(packet.key)}")
-        if (store.isSeen(packet.key)) return drop("Duplicate ${short(packet.key)}", counted = false)
-        store.markSeen(packet.key, now)
+        if (store.isSeen(packet.key)) {
+            from.known += packet.key
+            return drop("Duplicate ${short(packet.key)}", counted = false)
+        }
+        // Rule 2. ACK and STOCK keys are recorded in accept(), only after the server signature verifies:
+        // otherwise a forged packet would make this node drop the genuine one as a duplicate.
+        if (isOrder) store.markSeen(packet.key, now)
 
         val hops = packet.hopsLeft - 1
         if (hops < 0) return drop("Hop limit ${short(packet.key)}")
         _stats.update { it.copy(received = it.received + 1) }
         log("Received ${short(packet.key)} from ${from.nodeId}")
         accept(appendTrace(packet.copy(hopsLeft = hops)), fromServer = false, out)
+        if (!isOrder && store.isSeen(packet.key)) from.known += packet.key // the signature verified
     }
 
     /** Rule 5, by type. Shared by peer packets and server responses. */
@@ -237,6 +247,7 @@ class MeshRouter(
             }
             Protocol.TYPE_ACK -> {
                 val header = verifier.verifyAck(packet) ?: return drop("Forged or damaged ACK ${short(packet.key)}")
+                store.markSeen(packet.key, now)
                 store.delete(orderKey(packet.id))
                 val own = listener.isOwnOrder(packet.id)
                 store.put(StoredPacket(packet, now, isOwn = own))
@@ -246,6 +257,7 @@ class MeshRouter(
             }
             Protocol.TYPE_STOCK -> {
                 val snapshot = verifier.verifyStock(packet) ?: return drop("Forged or damaged STOCK ${short(packet.key)}")
+                store.markSeen(packet.key, now)
                 val held = store.all().mapNotNull { s -> parseStockId(s.packet)?.let { s to it } }
                     .filter { it.second.storeId == snapshot.storeId }
                 if (held.any { !snapshot.isNewerThan(it.second.seq, it.second.issuedAt) }) {

@@ -2,7 +2,7 @@
 
 Update this file at the end of every work session. Anyone (human or AI tool) resuming work reads this first.
 
-**Last updated:** 2026-11-15 (branch `deep`). M3, M5 and M6 passed on Android emulators; M4 passes its JVM tests. **Nothing has run on a real phone yet.**
+**Last updated:** 2026-11-16 (branch `arpan`, based on `deep` at `6a83c4e` plus the forged-ACK fix below). M3, M5 and M6 passed on Android emulators; M4 passes its JVM tests. **Nothing has run on a real phone yet.**
 
 **Current focus:** finish the emulator round (substitution offline, relay off then self-relay), then the 4 real-phone test (see `docs/07-phone-test.md`).
 
@@ -23,7 +23,7 @@ Update this file at the end of every work session. Anyone (human or AI tool) res
 Test setup: Android emulator (API 35, Google Play image) in WSL2, backend on the laptop reached at `http://10.0.2.2:8080`.
 
 - **M3:** enroll (libsodium and Keystore work on the device), online order confirms, an order placed in airplane mode confirms 4 to 5 s after airplane mode is turned off, backend stopped and restarted recovers in about 13 s through the retry poll, the app killed while an order is queued confirms after relaunch.
-- **M4:** 29 JVM tests pass, stable over 4 runs. `MeshRouterTest` (10, each checked by breaking the rule it tests) and `MeshBackendSimulationTest` (4 routers on a fake network against the real backend: a 3-hop order with the trace roles on the server, stock flood, substitution giving `CONFIRMED_MODIFIED`, a tampered copy rejected exactly once while the honest copy still confirms, two gateways uploading the same order).
+- **M4:** 30 JVM tests pass (29 on `deep`, plus the forged-first test added on `arpan`, 2026-11-16). `MeshRouterTest` (11, each checked by breaking the rule it tests) and `MeshBackendSimulationTest` (4 routers on a fake network against the real backend: a 3-hop order with the trace roles on the server, stock flood, substitution giving `CONFIRMED_MODIFIED`, a tampered copy rejected exactly once while the honest copy still confirms, two gateways uploading the same order).
 - **M5:** two emulators found and connected to each other over Nearby. Phone A on force-offline, phone B as Rider with internet: A's order confirmed in 7 s with a notification, server trace `CUSTOMER -> RIDER`, 1 hop. The first connection attempts can fail with status 8012 or 8007; the retry loop recovers.
 - **M6:** a stock toggle on the dashboard reached offline phone A's menu in 6 s.
 - Backend: 40 tests pass (adds the diagnostics endpoint).
@@ -138,6 +138,12 @@ Record any choice not covered by the docs, with one line of reasoning.
 - Room schema is version 2 (adds `seen_keys`). Destructive migration, so phones on the old build must be set up again.
 - `.gitattributes` forces LF line endings; the Windows checkout had turned every file into a CRLF diff.
 - The dashboard's order row puts the hop chain on its own line so `A -> B -> C -> D -> Server` fits at 1280 px.
+
+### Branch `arpan`, 2026-11-16
+
+- `arpan` is `deep` plus one fix. A separate M4 router written on `main` (commit `dd51151`, never pushed) was dropped in favour of `deep`'s, which is wired into the app and emulator-tested.
+- **Protocol fix:** the router added an ACK or STOCK key to the seen set before checking the server signature, so a forged packet sent first made a node drop the genuine one from a peer as a duplicate. Now ACK and STOCK keys are recorded as seen (and the sender recorded as having them) only after the signature verifies. `MeshRouterTest.forgedAckOrStockSentFirstDoesNotBlockTheGenuineOne` failed before the fix and passes after. Written into `03-protocol.md` (rule 2, known keys, gateway rule, threat table).
+- A node sends no PACKET frames to a peer until that peer's HELLO has arrived (already how the router behaves). Written into `03-protocol.md`.
 
 ## Deviations from the docs
 
